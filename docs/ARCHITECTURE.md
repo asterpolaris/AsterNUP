@@ -7,7 +7,8 @@ Sources/AsterNUP/
   Model/      GameEntry, BuildRecord, HomeSettings; LibraryStore (library.json, atomic writes)
   Backend/    GameBackend protocol (the common interface), NXNativeBackend (nxnative adapter),
               BuildJob (build → stage → validate → swap), Support (paths, processes, hashing)
-  Runtime/    SessionManager: actual running game apps (NSRunningApplication), resume, graceful quit
+  Runtime/    SessionManager: running game apps (the launcher Launch Services started and, for nxnative, the game host it
+              runs as a child, which owns the window), resume, graceful quit; PlayReadiness: the pre-launch check
   Input/      InputRouter (GameController, keyboard, global HOME hotkey), HIDGamepads (raw HID fallback)
   Saves/      SaveBackup: verified ZIP backups
   UI/         HomeView (cover row, dock, hints, banners), OverlayViews, Panels (controller-driven surfaces), Theme

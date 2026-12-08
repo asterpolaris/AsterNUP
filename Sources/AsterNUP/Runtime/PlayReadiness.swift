@@ -28,6 +28,10 @@ struct PlayReadiness {
     var swapUsedBytes: UInt64 = 0
     var lowPowerMode = ProcessInfo.processInfo.isLowPowerModeEnabled
     var thermal = ProcessInfo.processInfo.thermalState
+    /// The game app doesn't declare `LSSupportsGameMode` false (built before nxnative added it, or packed elsewhere).
+    /// macOS Game Mode then holds the GPU at its lowest clock after 45 s to 3 minutes of play, halving the frame rate
+    /// (nxnative docs/reference/frame-rate.md, "macOS Game Mode holds the GPU at its lowest clock").
+    var gameModeAllowed = false
 
     /// Other apps hold more than this Mac can spare beside the game (at least 1.5 GB counts, even on large Macs' small margins).
     var memoryTight: Bool {
@@ -35,7 +39,15 @@ struct PlayReadiness {
         return othersBytes > max(spare, 3 << 29) && !heavyApps.isEmpty
     }
     var hot: Bool { thermal == .serious || thermal == .critical }
-    var hasIssues: Bool { memoryTight || lowPowerMode || hot }
+    /// This Mac has less memory than the game and macOS need together, so it swaps whatever else is closed.
+    var memorySmall: Bool { physical < Self.gameAndSystemBytes }
+    var hasIssues: Bool { memoryTight || lowPowerMode || hot || gameModeAllowed }
+
+    /// Whether an app's Info.plist leaves macOS Game Mode on (the key missing or true).
+    static func allowsGameMode(app: URL) -> Bool {
+        guard let info = NSDictionary(contentsOf: app.appendingPathComponent("Contents/Info.plist")) else { return false }
+        return (info["LSSupportsGameMode"] as? Bool) != false
+    }
 
     /// - Parameter excluding: processes not to count or offer to quit (running games).
     static func check(excluding: Set<pid_t> = []) -> PlayReadiness {

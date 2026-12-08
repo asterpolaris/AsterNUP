@@ -56,6 +56,10 @@ final class AppModel: ObservableObject {
     ]
 
     private var bannerTask: Task<Void, Never>?
+    private var warnedSmallMemory = false
+    private var warnedGameMode: Set<UUID> = []
+    /// When AsterNUP started each game, to look for macOS Game Mode in that window once it exits.
+    private var sessionStarts: [UUID: Date] = [:]
     private var cancellables: [Any] = []
 
     init() {
@@ -65,7 +69,14 @@ final class AppModel: ObservableObject {
         input.onHome = { [weak self] in self?.homePressed() }
         sessions.onGameExited = { [weak self] id, _ in self?.gameExited(id) }
         input.settings = settings
-        Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in Task { @MainActor in self?.clock = Date() } }
+        // The Home screen's clock. Ticks only while AsterNUP is in front: a publish redraws the whole Home screen, which is
+        // work (and memory traffic) a game in front doesn't need from the launcher behind it.
+        Timer.scheduledTimer(withTimeInterval: 15, repeats: true) { [weak self] _ in
+            Task { @MainActor in if NSApp.isActive { self?.clock = Date() } }
+        }
+        cancellables.append(NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.clock = Date() }
+        })
         cleanupStaleStaging()
         Task { await refreshBackendStatus() }
     }
@@ -136,6 +147,7 @@ final class AppModel: ObservableObject {
     // MARK: HOME, play, resume, close
 
     func homePressed() {
+        sessions.cancelPendingForward()
         if let g = sessions.frontmostGame {
             bringForward()
             if let i = entryIndex(g) { zone = .row; rowIndex = i }
@@ -158,7 +170,7 @@ final class AppModel: ObservableObject {
             for _ in 0..<4 {
                 try? await Task.sleep(nanoseconds: 150_000_000)
                 if NSApp.isActive { return }
-                if let g = sessions.frontmostGame, let app = sessions.running[g] { app.hide() }
+                if let g = sessions.frontmostGame { sessions.hide(g) }
                 NSApp.activate(ignoringOtherApps: true)
                 NSRunningApplication.current.activate(options: [.activateAllWindows])
                 window?.makeKeyAndOrderFront(nil)
@@ -167,6 +179,7 @@ final class AppModel: ObservableObject {
     }
 
     func play(_ e: GameEntry) {
+        if !sessions.isRunning(e.id) { sessions.adopt([e]) }   // already running (started from Finder): resume that copy
         guard sessions.isRunning(e.id) || e.isInstalled else {
             show(.error, "\(e.title) is not installed", detail: e.sourcePath != nil ? "Open Options → Manage software → Rebuild." : "Choose the app again.")
             return
@@ -176,28 +189,39 @@ final class AppModel: ObservableObject {
             confirmSecondGame(start: e, running: other); return
         }
         if !resuming, e.kind == .managed, settings.checkBeforePlaying {
-            let pids = Set(sessions.running.values.map(\.processIdentifier))
-            var r = PlayReadiness.check(excluding: pids)
-            AppLog.write("play check: others \(PlayReadiness.gb(r.othersBytes)) of \(PlayReadiness.gb(r.physical)), swap \(PlayReadiness.gb(r.swapUsedBytes)), low power \(r.lowPowerMode), thermal \(r.thermal.rawValue), heavy: \(r.heavyApps.map { "\($0.name) \(PlayReadiness.gb($0.bytes))" }.joined(separator: ", "))")
+            var r = PlayReadiness.check(excluding: sessions.allPIDs)
+            // Said once per game per AsterNUP run: the player may already have turned Game Mode off for it by hand.
+            r.gameModeAllowed = !warnedGameMode.contains(e.id) && (e.appURL.map { PlayReadiness.allowsGameMode(app: $0) } ?? false)
+            AppLog.write("play check: others \(PlayReadiness.gb(r.othersBytes)) of \(PlayReadiness.gb(r.physical)), swap \(PlayReadiness.gb(r.swapUsedBytes)), low power \(r.lowPowerMode), thermal \(r.thermal.rawValue), game mode allowed \(r.gameModeAllowed), heavy: \(r.heavyApps.map { "\($0.name) \(PlayReadiness.gb($0.bytes))" }.joined(separator: ", "))")
+            // A Mac smaller than the game is said once per AsterNUP run: closing apps can't fix it, so it isn't repeated every start.
+            var small = r.memorySmall && !warnedSmallMemory
             // UI tests: measure for real, but decide the outcome so the result doesn't depend on what else is open.
             switch ProcessInfo.processInfo.environment["ASTERNUP_TEST_PLAY_CHECK"] {
-            case "clear"?: r.heavyApps = []; r.lowPowerMode = false; r.thermal = .nominal
-            case "lowpower"?: r.heavyApps = []; r.lowPowerMode = true; r.thermal = .nominal
+            case "clear"?: r.heavyApps = []; r.lowPowerMode = false; r.thermal = .nominal; r.gameModeAllowed = false; small = false
+            case "lowpower"?: r.heavyApps = []; r.lowPowerMode = true; r.thermal = .nominal; r.gameModeAllowed = false; small = false
             default: break
             }
-            if r.hasIssues { showPlayCheck(e, r); return }
+            if r.hasIssues || small {
+                if small { warnedSmallMemory = true }
+                if r.gameModeAllowed { warnedGameMode.insert(e.id) }
+                showPlayCheck(e, r, smallMac: small); return
+            }
         }
         launch(e, resuming: resuming)
     }
 
     /// Shown before an nxnative game starts when something on the Mac would cost it frames.
-    private func showPlayCheck(_ e: GameEntry, _ r: PlayReadiness) {
+    private func showPlayCheck(_ e: GameEntry, _ r: PlayReadiness, smallMac: Bool = false) {
         var msg: [String] = []
+        if smallMac {
+            msg.append("This Mac has \(PlayReadiness.gb(r.physical)) of memory. nxnative games keep most of 16 GB for themselves (Ocarina of Time about 11 GB), so macOS will swap and \(e.title) will stutter even with every other app closed. Expect drops in busy areas; 30 fps in Options › Game settings is steadier.")
+        }
         if r.memoryTight {
             msg.append("Other apps are holding \(PlayReadiness.gb(r.othersBytes)) of this Mac's \(PlayReadiness.gb(r.physical)) of memory. \(e.title) needs most of it for itself (Ocarina of Time keeps about 11 GB), so macOS would swap and the game would stutter. Quitting apps you don't need gives it the room.")
             if r.swapUsedBytes > 1 << 30 { msg.append("macOS is already using \(PlayReadiness.gb(r.swapUsedBytes)) of swap.") }
         }
         if r.lowPowerMode { msg.append("Low Power Mode is on: the GPU runs at lower clocks and the game will drop frames. Turn it off in System Settings › Battery.") }
+        if r.gameModeAllowed { msg.append("This build of \(e.title) doesn't opt out of macOS Game Mode, which holds the GPU at its lowest clock after a minute or two of play and halves the frame rate. Rebuild it (Options › Manage software › Rebuild from dump) to fix it for good, or turn Game Mode off for it once: with the game in full screen, press ⌘-Esc for the Game Overlay, then Settings › Game Mode.") }
         if r.hot { msg.append("This Mac is running hot (thermal state: \(r.thermal == .critical ? "critical" : "serious")) and is slowing itself down. Let it cool, or improve airflow.") }
 
         var rows: [ListPanel.Row] = []
@@ -275,6 +299,7 @@ final class AppModel: ObservableObject {
         }
         env.merge(e.launchEnvironment) { _, new in new }
         args = e.launchArguments
+        if !resuming && e.kind == .managed && !sessions.isRunning(e.id) { sessionStarts[e.id] = Date() }
         Task {
             do {
                 try await sessions.launchOrResume(e, environment: env, arguments: args)
@@ -317,6 +342,7 @@ final class AppModel: ObservableObject {
         objectWillChange.send()
         bringForward()
         // Exit codes are not visible for apps started through Launch Services: read the end of the game's log instead.
+        let started = sessionStarts.removeValue(forKey: id)
         if let e = library.entry(id), e.kind == .managed, let tid = e.titleID {
             let log = backend.logFile(titleID: tid)
             Task {
@@ -324,9 +350,28 @@ final class AppModel: ObservableObject {
                 if let why = Self.abnormalExit(log: log) {
                     show(.error, "\(e.title) stopped: \(why.0)", detail: "\(why.1)\nLog: \(log.path)", seconds: 30)
                     AppLog.write("game exit (\(tid)): \(why.0) | \(why.1)")
+                    return
+                }
+                // Only now that the game is gone: reading the system log takes a few seconds of CPU.
+                if let started, Date().timeIntervalSince(started) > 60, await Self.gameModeWasOn(since: started) {
+                    AppLog.write("game exit (\(tid)): macOS Game Mode was on during the session")
+                    show(.info, "macOS Game Mode was on while you played \(e.title)",
+                         detail: "Game Mode holds the GPU at its lowest clock after a minute or two of play, which halves the frame rate. macOS remembers it per game, so turn it off once: with the game in full screen, press ⌘-Esc for the Game Overlay, then Settings › Game Mode.",
+                         seconds: 30)
                 }
             }
         }
+    }
+
+    /// Whether macOS Game Mode turned on since `start`, from `gamepolicyd`'s log (nxnative docs/reference/frame-rate.md:
+    /// it logs `Game mode enabled`, then holds the GPU at its lowest clock). nxnative games opt out, but macOS keeps Game Mode
+    /// for a bundle it already treated as a game, so only the log tells.
+    nonisolated static func gameModeWasOn(since start: Date) async -> Bool {
+        let f = DateFormatter()
+        f.locale = Locale(identifier: "en_US_POSIX"); f.dateFormat = "yyyy-MM-dd HH:mm:ss"
+        let r = await Proc.run("/usr/bin/log", ["show", "--start", f.string(from: start), "--predicate", "process == \"gamepolicyd\"", "--style", "compact"])
+        guard r.status == 0 else { return false }
+        return r.out.split(separator: "\n").contains { $0.range(of: "Game mode enabled", options: .caseInsensitive) != nil }
     }
 
     /// (summary, detail) when the end of an nxnative log shows the game did not quit normally; nil for a normal quit.

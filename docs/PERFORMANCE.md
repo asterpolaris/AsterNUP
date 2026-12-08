@@ -20,6 +20,14 @@ resolution barely helps. The other big costs are memory pressure (the game keeps
 
 ## What AsterNUP does
 
+- **Keeps the game's window in front.** An nxnative game app is two processes: a small launcher, and the game host it
+  starts, which owns the window. AsterNUP starts the game without activating the launcher and hands activation to the
+  host (macOS 14+ lets an app come forward only when the active one yields to it), and Resume brings the host forward.
+  This matters for the frame rate: a covered game window gets its display link only about once a second, and the game's
+  frame step climbs to 2 or 3 vsyncs a frame (20–30 fps). Close Software asks the host to quit, as ⌘Q in the game would,
+  so its memory is freed.
+- **Goes quiet behind the game.** The Home screen's clock stops while AsterNUP isn't in front, and tile artwork is
+  decoded once, at tile size, instead of on every redraw.
 - **Steps back while you play.** While a game is in front, AsterNUP only watches for HOME. Raw HID gamepads deliver only the
   HOME button to it (IOKit stops queueing stick, trigger and motion reports for the launcher), and the GameController
   stick, d-pad and face-button handlers are removed. Everything comes back when AsterNUP is in front again.
@@ -29,6 +37,8 @@ resolution barely helps. The other big costs are memory pressure (the game keeps
     quitting them one at a time. Apps are asked to quit as ⌘Q would, so they can still ask you to save.
   - **Low Power Mode** on (lower GPU clocks). AsterNUP opens Battery settings; it can't change the setting itself.
   - the Mac already **hot** (thermal state serious or critical).
+  - a game app that doesn't opt out of **Game Mode** (built before nxnative added the key, or packed elsewhere).
+  - a Mac with **less than 16 GB** (once per AsterNUP run: closing apps can't fix it).
 - **Opts out of macOS Game Mode** (`LSSupportsGameMode` false), as nxnative's game apps do: Game Mode was measured holding
   the GPU at its lowest clock after 45 s to 3 minutes, halving the frame rate. macOS remembers apps it has already treated
   as games, so if AsterNUP or a game ever ran in Game Mode, turn it off once: in full screen press ⌘-Esc for the Game
@@ -36,6 +46,8 @@ resolution barely helps. The other big costs are memory pressure (the game keeps
   ```bash
   /usr/bin/log show --last 10m --predicate 'process == "gamepolicyd"' --style compact | grep -E "Found game|Game mode|DPS"
   ```
+  AsterNUP runs the same check after a game that played for more than a minute exits (not during play: reading the log
+  costs a few seconds of CPU), and says so if Game Mode turned on.
 
 ## What you can set (Options › Game settings)
 

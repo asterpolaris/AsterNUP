@@ -30,6 +30,26 @@ All notable changes to AsterNUP are listed here. The format follows
   version tag.
 - Getting started and troubleshooting guides, acknowledgements, contributing guide, security policy and issue forms.
 
+### Fixed
+
+- Games could run at 20–30 fps after Start or Resume because their window stayed behind AsterNUP. An nxnative game's
+  window belongs to the game host, a child of the app's launcher; AsterNUP tracked and activated only the windowless
+  launcher. It now follows the host, starts the game without activating the launcher, yields activation to the host
+  (macOS 14+ cooperative activation) and keeps bringing it forward for a few seconds while AsterNUP is still in front.
+- Close Software sent its quit request to the launcher, which can't receive one, and Force quit could then kill the
+  launcher and leave the game host running with ~11 GB of memory, so the next start ran two copies. The quit request
+  now goes to the host; Force quit ends the host first.
+- Starting a game that is already running (from Finder, or left by an earlier AsterNUP) resumes it instead of starting
+  a second copy, and the pre-launch check no longer counts a running game's host as an app to quit.
+
+### Changed (performance)
+
+- AsterNUP does less behind a running game: the Home screen's clock only ticks while AsterNUP is in front, and tile and
+  panel artwork is decoded once at the size it is drawn, then cached, instead of being read from disk on every redraw.
+- The pre-launch check also flags a game app that doesn't opt out of macOS Game Mode, and (once per run) a Mac with less
+  than 16 GB of memory. After a game exits, AsterNUP looks in the system log for Game Mode having turned on during the
+  session and says how to turn it off.
+
 ### Removed
 
 - The internal validation report (`docs/REPORT.md`).
