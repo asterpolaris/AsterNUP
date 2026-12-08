@@ -1,5 +1,6 @@
 import AppKit
 import CoreImage
+import ImageIO
 import SwiftUI
 
 /// AsterNUP follows the Mac's own look: the accent colour picked in System Settings › Appearance, system materials,
@@ -147,4 +148,34 @@ struct SettingsIcon: View {
     }
 }
 
-func loadImage(_ path: String?) -> NSImage? { path.flatMap { NSImage(contentsOfFile: $0) } }
+/// Artwork for tiles and panels. Views call this from `body`, which runs on every redraw of the Home screen, so each file is
+/// decoded once, at no more pixels than the largest place it is drawn (a 236 pt tile, lifted 7%, at 2×), and kept.
+/// A file that changes (a rebuild writes the same artwork path again) is read again.
+func loadImage(_ path: String?) -> NSImage? { path.flatMap { ArtworkCache.image(at: $0) } }
+
+enum ArtworkCache {
+    private static let cache: NSCache<NSString, Entry> = { let c = NSCache<NSString, Entry>(); c.countLimit = 64; return c }()
+    private final class Entry { let image: NSImage; let modified: Date?; init(_ i: NSImage, _ m: Date?) { image = i; modified = m } }
+    static let maxPixels = 512
+
+    static func image(at path: String) -> NSImage? {
+        let modified = (try? FileManager.default.attributesOfItem(atPath: path))?[.modificationDate] as? Date
+        if let hit = cache.object(forKey: path as NSString), hit.modified == modified { return hit.image }
+        guard let img = decode(path) else { return nil }
+        cache.setObject(Entry(img, modified), forKey: path as NSString)
+        return img
+    }
+
+    private static func decode(_ path: String) -> NSImage? {
+        let url = URL(fileURLWithPath: path) as CFURL
+        guard let src = CGImageSourceCreateWithURL(url, [kCGImageSourceShouldCache: false] as CFDictionary) else { return NSImage(contentsOfFile: path) }
+        let opts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceShouldCacheImmediately: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixels,
+        ]
+        guard let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, opts as CFDictionary) else { return NSImage(contentsOfFile: path) }
+        return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
+    }
+}

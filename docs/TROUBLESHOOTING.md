@@ -114,6 +114,15 @@ them in games, and press ⌃⌥H to come back to AsterNUP. See [Controllers](CON
 See [Smoothest play](PERFORMANCE.md). In short: quit memory-hungry apps (AsterNUP's pre-launch check offers to), turn
 off Low Power Mode, make sure macOS Game Mode is off, and try **30 fps** in the game's settings on smaller Macs.
 
+- **Fine for a minute or two, then about half the frame rate:** macOS Game Mode. AsterNUP tells you after the game exits
+  if it saw Game Mode turn on. Turn it off once for that game: in full screen press ⌘-Esc, then Game Overlay › Settings ›
+  Game Mode.
+- **Slow from the start, or after HOME and Resume, and the game window isn't the one in front:** the game's window is
+  covered, and macOS then updates it about once a second. Click the game window, or press A on its tile in AsterNUP.
+  AsterNUP 0.1.0 could leave it there on Start and Resume; update AsterNUP.
+- **The game's memory is still in use after it closed:** an older AsterNUP could leave the game's process running
+  after Force quit. Check Activity Monitor for the game's name (or `dmhost`) and quit it.
+
 ### The game quit with "GPU access revoked"
 
 The GPU stopped responding and macOS ended the game. AsterNUP shows the reason and the game's log path. Save often,
